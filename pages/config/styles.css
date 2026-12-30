@@ -1,4 +1,4 @@
-* ============================================================================
+/* ============================================================================
  * 灵犀配置面板 · styles.css
  * ----------------------------------------------------------------------------
  * 设计原则：
@@ -1934,4 +1934,64 @@ input, textarea, select {
     .status-panel {
         width: 100%;
     }
+}
+
+/* AstrBot 4.30+ token-based theme, with standalone fallback and no CDN. */
+:root {
+    --color-bg: var(--astrbot-color-background, #f5f7fa);
+    --color-bg-card: var(--astrbot-color-surface, #fff);
+    --color-text: var(--astrbot-color-text, #1f2937);
+    --color-text-secondary: var(--astrbot-color-text-secondary, #6b7280);
+    --color-border: var(--astrbot-color-border, #e5e7eb);
+}
+:root[data-theme="dark"] {
+    --color-bg: var(--astrbot-color-background, #17191d);
+    --color-bg-card: var(--astrbot-color-surface, #22252b);
+    --color-bg-hover: #30343b;
+    --color-bg-active: #303d50;
+    --color-bg-muted: #292d34;
+    --color-text: var(--astrbot-color-text, #e8eaf0);
+    --color-text-secondary: var(--astrbot-color-text-secondary, #b4bbca);
+    --color-text-muted: #a1a9b7;
+    --color-border: var(--astrbot-color-border, #414650);
+    --color-border-light: #343840;
+    --color-border-strong: #555d6a;
+    --color-primary-light: #294468;
+    --color-primary-bg: #25364d;
+    --color-success-bg: #183c33;
+    --color-warning-bg: #403218;
+    --color-error-bg: #452427;
+    --color-info-bg: #24394c;
+    color-scheme: dark;
+}
+.loading-overlay { background: var(--color-bg); }
+.tag-text { background: #dbeafe; color: #1e40af; }
+#app:not([data-v-app]) { visibility:hidden; }
+body:has(#app[data-v-app]) #boot-fallback { display:none; }
+#boot-fallback {
+    position:absolute; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:16px; padding:24px;
+    background:var(--color-bg); color:var(--color-text); text-align:center;
+}
+#boot-fallback p { color:var(--color-text-secondary); max-width:480px; }
+
+/* Keep both columns equal, labels readable and controls within each card. */
+.config-section-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.config-item, .config-item-control, .config-item-main { min-width: 0; }
+.config-label { display: block; line-height: 1.5; }
+.config-key {
+    display: block; width: fit-content; max-width: 100%;
+    overflow-wrap: anywhere; margin-top: 4px;
+}
+.config-item-tags { margin-left: 0; margin-top: 4px; }
+.config-item:not(.config-item-full) { flex-wrap: wrap; }
+.config-item:not(.config-item-full) .config-item-main { flex: 1 1 220px; }
+.config-item:not(.config-item-full) .config-item-control {
+    width: min(100%, 180px); flex: 0 1 180px; min-width: 0; max-width: 100%;
+}
+.config-item-full .config-item-main { flex: 1 1 44%; }
+.config-item-full .config-item-control { flex: 1 1 50%; min-width: 0; }
+@media (max-width: 1024px) {
+    .config-section-items { grid-template-columns: minmax(0, 1fr); }
+    .config-item .config-item-main, .config-item .config-item-control { flex: 0 1 auto !important; width: 100% !important; }
 }

@@ -4,13 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>灵犀配置面板 · astrbot_plugin_smart_wakeup</title>
-    <!-- Vue 3 CDN（生产版，禁止改为 npm 依赖，因为本插件无构建工具链）
-         锁定具体版本号，避免 vue@3 浮动引用在大版本更新时引入不兼容变更 -->
-    <script src="https://unpkg.com/vue@3.5.13/dist/vue.global.prod.js"></script>
-    <!-- 样式文件（AstrBot 会自动重写为带 asset_token 的绝对路径） -->
-    <link rel="stylesheet" href="styles.css?v=2.4.10">
+    <link rel="stylesheet" href="styles.css?v=webui-repair-1">
+    <script src="bootstrap.js?v=webui-repair-1"></script>
+    <script src="vendor/vue-3.5.13.global.prod.js"></script>
+    <script src="schema-model.js?v=webui-repair-1"></script>
 </head>
 <body>
+    <section id="boot-fallback" role="status" aria-live="polite">
+        <h2>灵犀配置面板</h2><p>正在加载配置界面…</p>
+        <button type="button" class="btn btn-primary" hidden>重新加载</button>
+        <noscript>此页面需要 JavaScript。</noscript>
+    </section>
     <!-- Vue 应用根节点：使用 mount 元素 innerHTML 作为模板，避免引入 .vue 单文件组件 -->
     <div id="app">
         <!-- ====================== 顶部工具栏 ====================== -->
@@ -189,7 +193,7 @@
                             <div
                                 v-for="item in section.items"
                                 :key="item.fullKey"
-                                class="config-item"
+                                class="config-item" :data-config-key="item.fullKey"
                                 :class="{
                                     'config-item-advanced': item.advanced,
                                     'config-item-modified': isItemModified(item),
@@ -224,7 +228,7 @@
                                         <span class="control-bool-label">{{ config[item.category][item.key] ? '已开启' : '已关闭' }}</span>
                                     </div>
                                     <!-- string 类型：单行输入或下拉或文本域 -->
-                                    <div v-else-if="item.type === 'string'" class="control-string">
+                                    <div v-else-if="(item.type === 'string' || item.type === 'text')" class="control-string">
                                         <select
                                             v-if="item.options && item.options.length"
                                             :id="'cfg-' + item.fullKey"
@@ -312,7 +316,7 @@
                                                 <div
                                                     v-for="(fieldSchema, fieldKey) in item.templates[item.templateKey].items"
                                                     :key="fieldKey"
-                                                    class="template-field"
+                                                    class="template-field" :data-field-key="fieldKey"
                                                 >
                                                     <label class="template-field-label">
                                                         {{ fieldSchema.description }}
@@ -331,7 +335,9 @@
                                                         v-else-if="fieldSchema.type === 'int'"
                                                         type="number"
                                                         step="1"
-                                                        v-model.number="entry[fieldKey]"
+                                                         :value="entry[fieldKey] ?? ''"
+                                                        :min="fieldSchema.min" :max="fieldSchema.max"
+                                                        @change="entry[fieldKey] = $event.target.value === '' && fieldSchema.default === null ? null : $event.target.valueAsNumber"
                                                         @input="markModified(item)"
                                                         class="input-number"
                                                     >
@@ -339,10 +345,15 @@
                                                         v-else-if="fieldSchema.type === 'float'"
                                                         type="number"
                                                         step="0.01"
-                                                        v-model.number="entry[fieldKey]"
+                                                         :value="entry[fieldKey] ?? ''"
+                                                        :min="fieldSchema.min" :max="fieldSchema.max"
+                                                        @change="entry[fieldKey] = $event.target.value === '' && fieldSchema.default === null ? null : $event.target.valueAsNumber"
                                                         @input="markModified(item)"
                                                         class="input-number"
                                                     >
+                                                    <select v-else-if="fieldSchema.type === 'bool' && fieldSchema.default === null" v-model="entry[fieldKey]" class="input-select" @change="markModified(item)">
+                                                        <option :value="null">继承全局</option><option :value="true">开启</option><option :value="false">关闭</option>
+                                                    </select>
                                                     <label v-else-if="fieldSchema.type === 'bool'" class="switch">
                                                         <input
                                                             type="checkbox"
@@ -370,7 +381,7 @@
                                         <div
                                             v-for="(subSchema, subKey) in item.items"
                                             :key="subKey"
-                                            class="object-field"
+                                            class="object-field" :data-field-key="subKey"
                                         >
                                             <label class="object-field-label">
                                                 {{ subSchema.description }}
@@ -675,6 +686,6 @@
     </div>
 
     <!-- 主应用脚本（AstrBot 会自动重写为带 asset_token 的绝对路径，v= 版本号查询参数用于强制浏览器重新加载） -->
-    <script src="app.js?v=2.4.10"></script>
+    <script src="app.js?v=webui-repair-1"></script>
 </body>
 </html>

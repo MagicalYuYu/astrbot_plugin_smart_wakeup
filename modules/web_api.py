@@ -120,7 +120,7 @@ def get_ring_logs(limit: int = 100):
 PLUGIN_NAME = "astrbot_plugin_smart_wakeup"
 
 # 配置文件版本
-CONFIG_VERSION = "2.4.10"
+CONFIG_VERSION = "2.4.11"
 
 
 # ============================================================================
@@ -140,6 +140,17 @@ def _get_user_presets_path() -> str:
     旧位置（插件目录 data/presets.json）由 _load_all_presets 做一次性只读回退。
     """
     return str(StarTools.get_data_dir(PLUGIN_NAME) / "presets.json")
+
+
+def _schema_default(item):
+    """Mirror AstrBot native recursive object defaults."""
+    import copy
+    typ = item.get("type")
+    if typ == "object":
+        return {key: _schema_default(child) for key, child in item.get("items", {}).items()}
+    if typ in ("list", "template_list"):
+        return copy.deepcopy(item.get("default") or [])
+    return copy.deepcopy(item.get("default"))
 
 
 def _extract_defaults_from_schema(plugin_root: str) -> dict:
@@ -175,18 +186,7 @@ def _extract_defaults_from_schema(plugin_root: str) -> dict:
         for item_name, item_def in items.items():
             if not isinstance(item_def, dict):
                 continue
-            default_val = item_def.get("default")
-            # v2.4.9（S1-1）：object/list/template_list 无 default 时填类型空值而非 None——
-            # 「恢复默认值」预设曾把 null 写进框架配置，热重载后 __init__ 读取
-            # advanced.splitter_advanced 时 .get() 返回存储的 None，抛 AttributeError，
-            # 插件加载坏死（需手改配置 JSON 才能恢复）
-            if default_val is None:
-                _t = item_def.get("type", "")
-                if _t == "object":
-                    default_val = {}
-                elif _t in ("list", "template_list"):
-                    default_val = []
-            category_config[item_name] = default_val
+            category_config[item_name] = _schema_default(item_def)
         config[category_name] = category_config
     return config
 
@@ -307,47 +307,57 @@ def _validate_config_against_schema(plugin_root: str, config: dict) -> list:
     except Exception:
         return errors  # schema 加载失败时跳过验证
 
+    def check(item, value, path):
+        typ = item.get("type")
+        if value is None and item.get("default", ...) is None:
+            return
+        valid = True
+        if typ == "bool":
+            valid = isinstance(value, bool)
+        elif typ == "int":
+            valid = isinstance(value, int) and not isinstance(value, bool)
+        elif typ == "float":
+            import math
+            valid = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        elif typ in ("string", "text"):
+            valid = isinstance(value, str)
+        elif typ in ("list", "template_list"):
+            valid = isinstance(value, list)
+        elif typ == "object":
+            valid = isinstance(value, dict)
+        if not valid:
+            errors.append(f"{path}: 期望 {typ}，实际 {type(value).__name__}")
+            return
+        if typ in ("int", "float"):
+            if "min" in item and value < item["min"]:
+                errors.append(f"{path}: 小于最小值 {item['min']}")
+            if "max" in item and value > item["max"]:
+                errors.append(f"{path}: 大于最大值 {item['max']}")
+        elif typ == "object":
+            for key, child in item.get("items", {}).items():
+                if key in value:
+                    check(child, value[key], f"{path}.{key}")
+        elif typ == "template_list":
+            templates = item.get("templates", {})
+            for index, row in enumerate(value):
+                row_path = f"{path}[{index}]"
+                if not isinstance(row, dict):
+                    errors.append(f"{row_path}: 期望模板对象")
+                    continue
+                marker = row.get("__template_key")
+                if (marker is None or marker == '') and len(templates) == 1:
+                    template = next(iter(templates.values()))
+                else:
+                    template = templates.get(marker) if isinstance(marker, str) else None
+                if template is None:
+                    errors.append(f"{row_path}: 无效模板类型")
+                    continue
+                check({"type": "object", "items": template.get("items", {})}, row, row_path)
+
     for category, items in config.items():
-        if not isinstance(items, dict):
-            continue
-        cat_schema = schema.get(category, {})
-        if not isinstance(cat_schema, dict):
-            continue
-        cat_items = cat_schema.get("items", {})
-        if not isinstance(cat_items, dict):
-            continue
-
-        for key, value in items.items():
-            item_schema = cat_items.get(key)
-            if not item_schema or not isinstance(item_schema, dict):
-                continue  # schema 中未定义的项跳过
-
-            expected_type = item_schema.get("type", "")
-            if not expected_type:
-                continue
-
-            # bool 检查必须在 int/float 之前（Python 中 bool 是 int 子类）
-            if expected_type == "bool":
-                if not isinstance(value, bool):
-                    errors.append(f"{category}.{key}: 期望 bool, 实际 {type(value).__name__}")
-            elif expected_type == "int":
-                if isinstance(value, bool) or not isinstance(value, int):
-                    errors.append(f"{category}.{key}: 期望 int, 实际 {type(value).__name__}")
-                elif "min" in item_schema and value < item_schema["min"]:
-                    errors.append(f"{category}.{key}: 值 {value} 小于最小值 {item_schema['min']}")
-                elif "max" in item_schema and value > item_schema["max"]:
-                    errors.append(f"{category}.{key}: 值 {value} 大于最大值 {item_schema['max']}")
-            elif expected_type == "float":
-                if isinstance(value, bool) or not isinstance(value, (int, float)):
-                    errors.append(f"{category}.{key}: 期望 float, 实际 {type(value).__name__}")
-                elif "min" in item_schema and value < item_schema["min"]:
-                    errors.append(f"{category}.{key}: 值 {value} 小于最小值 {item_schema['min']}")
-                elif "max" in item_schema and value > item_schema["max"]:
-                    errors.append(f"{category}.{key}: 值 {value} 大于最大值 {item_schema['max']}")
-            elif expected_type == "string":
-                if not isinstance(value, str):
-                    errors.append(f"{category}.{key}: 期望 string, 实际 {type(value).__name__}")
-            # list/template_list/object 类型不做严格检查
+        category_schema = schema.get(category)
+        if isinstance(category_schema, dict) and category_schema.get("type") == "object":
+            check(category_schema, items, category)
 
     return errors
 
@@ -458,6 +468,7 @@ def register_web_apis(plugin, context):
                 current_config[key] = _copy.deepcopy(val)
 
             _known_categories = None
+            _schema = None
             try:
                 _schema = json.load(open(_get_schema_path(plugin_root), encoding="utf-8"))
                 _known_categories = set(k for k, v in _schema.items() if isinstance(v, dict))
@@ -471,7 +482,10 @@ def register_web_apis(plugin, context):
                 if category not in current_config:
                     current_config[category] = {}
                 if isinstance(items, dict) and isinstance(current_config[category], dict):
-                    current_config[category].update(_copy.deepcopy(items))
+                    known_items = _schema.get(category, {}).get("items", {}) if isinstance(_schema, dict) else current_config[category]
+                    current_config[category].update(_copy.deepcopy({
+                        key: val for key, val in items.items() if key in known_items
+                    }))
                 else:
                     current_config[category] = items
 

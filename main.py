@@ -2567,6 +2567,11 @@ class LingxiPlugin(Star):
         except asyncio.CancelledError:
             # 被新消息重置，本消息的管道处理让位给新消息
             return
+        finally:
+            # 防抖只拥有等待阶段；进入判定/LLM 后不能被下一条消息取消。
+            # 旧等待任务让位时，新消息可能已登记自己的 task，不能误清新引用。
+            if state.timer_task is asyncio.current_task():
+                state.timer_task = None
 
         # 计时器到期，执行判定
         self._stats["debounce_fired"] += 1

@@ -134,8 +134,8 @@ createApp({
         // Computed 计算属性
         // ====================================================================
 
-        // Schema 版本（兜底 2.4.9）
-        const schemaVersion = computed(() => schema.value.version || '2.4.10');
+        // Schema 版本（兜底当前版本）
+        const schemaVersion = computed(() => schema.value.version || '2.4.11');
 
         // 总配置项数
         const totalItems = computed(() => {
@@ -337,13 +337,21 @@ createApp({
         // 并返回假成功（issue #2，修改从未落盘）；测试发言/重置状态因空载荷
         // 缺少必填参数必然报错；仅应用预设不受影响（参数在 URL，不读请求体）。
         // 现 POST 分支回退读取 params（body ?? params），四种调用形态全部覆盖。
+        const getBridge = () => window.AstrBotPluginView || window.AstrBotPluginPage;
+        function withDeadline(promise, ms) {
+            let handle;
+            return Promise.race([promise, new Promise((_, reject) => {
+                handle = setTimeout(() => reject(new Error('配置服务响应超时，请重试')), ms);
+            })]).finally(() => clearTimeout(handle));
+        }
+
         async function callApi(method, endpoint, params = null, body = null) {
             try {
                 let result;
                 if (method === 'GET') {
-                    result = await AstrBotPluginPage.apiGet(endpoint, params);
+                    result = await withDeadline(getBridge().apiGet(endpoint, params), 15000);
                 } else if (method === 'POST') {
-                    result = await AstrBotPluginPage.apiPost(endpoint, body ?? params);
+                    result = await withDeadline(getBridge().apiPost(endpoint, body ?? params), 15000);
                 } else {
                     throw new Error(`不支持的 HTTP 方法: ${method}`);
                 }
@@ -383,21 +391,22 @@ createApp({
                 // 而 createApp().mount() 同步触发 onMounted → init()，此时 bridge-sdk.js 尚未执行。
                 // 因此不能用 typeof 立即判断，必须异步轮询等待 window.AstrBotPluginPage 被定义。
                 const waitDeadline = Date.now() + 5000;  // 5 秒超时
-                while (typeof window.AstrBotPluginPage === 'undefined') {
+                while (!getBridge()) {
                     if (Date.now() > waitDeadline) {
                         throw new Error('桥接 SDK 等待超时（5秒内未检测到 window.AstrBotPluginPage）。请确认页面在 AstrBot 插件 iframe 中打开，且 bridge-sdk.js 资源可访问。');
                     }
                     await new Promise(r => setTimeout(r, 50));
                 }
-                await window.AstrBotPluginPage.ready();
+                await withDeadline(getBridge().ready(), 8000);
 
                 // 2. 并行拉取 schema 和当前配置（必须先于状态/预设加载，因为 UI 依赖 schema）
                 loadingText.value = '正在加载配置 schema 和当前配置...';
-                await Promise.all([loadSchema(), loadConfig()]);
+                await loadSchema();
+                await loadConfig();
 
                 // 3. 加载运行时状态和预设列表（失败不阻塞主流程）
                 loadingText.value = '正在加载运行时状态和预设...';
-                await Promise.allSettled([loadStatus(), loadPresets()]);
+                void Promise.allSettled([loadStatus(), loadPresets()]);
 
                 // 4. 解析 hash 路由（如 #proactive 自动切换到对应分类）
                 parseHashRoute();
@@ -423,7 +432,8 @@ createApp({
             loading.schema = true;
             try {
                 const result = await callApi('GET', 'config/schema');
-                schema.value = result || {};
+                if (!result || !Object.values(result).some(v => v?.items)) throw new Error('配置 schema 为空');
+                schema.value = result;
                 // 为 config 预填充空对象，避免后续访问 config[cat][key] 时 undefined
                 Object.keys(schema.value).forEach(cat => {
                     if (cat === 'version') return;
@@ -442,36 +452,9 @@ createApp({
             loading.config = true;
             try {
                 const result = await callApi('GET', 'config');
-                // 将后端返回的配置合并到 reactive config
-                Object.keys(result || {}).forEach(cat => {
-                    if (cat === 'version' || cat === '_meta') return;
-                    if (!config[cat]) config[cat] = {};
-                    Object.keys(result[cat] || {}).forEach(key => {
-                        let val = result[cat][key];
-                        // v1.8.5 修复：后端可能返回 null 作为字段值（如 advanced 分类的
-                        // group_overrides/user_prob_overrides/splitter_advanced）。当 schema 类型为
-                        // object/template_list/list 时，null 会导致 v-model 访问 null[subKey] 抛出
-                        // TypeError，整个 Vue 渲染失败页面空白。这里根据 schema 类型将 null 初始化
-                        // 为合适的空容器，彻底解决 null 值导致的渲染问题。
-                        if (val === null) {
-                            const itemSchema = schema.value[cat]?.items?.[key];
-                            if (itemSchema) {
-                                if (itemSchema.type === 'object') {
-                                    val = {};
-                                } else if (itemSchema.type === 'template_list' || itemSchema.type === 'list') {
-                                    val = [];
-                                } else {
-                                    // 标量类型：用 schema.default 兜底，否则空字符串
-                                    val = itemSchema.default !== undefined ? itemSchema.default : '';
-                                }
-                            } else {
-                                // schema 中无对应定义，保守初始化为空对象
-                                val = {};
-                            }
-                        }
-                        config[cat][key] = val;
-                    });
-                });
+                const loaded = SmartWakeupSchema.normalizeConfig(schema.value, result);
+                Object.keys(config).forEach(key => delete config[key]);
+                Object.assign(config, loaded);
                 // 保存快照（深拷贝，避免引用污染）
                 savedConfig.value = JSON.parse(JSON.stringify(config));
                 configLoaded.value = true;
@@ -521,7 +504,15 @@ createApp({
                 // 3. 调用后端保存（v2.0.4：后端保存成功后会自行触发热重载）
                 const saveResult = await callApi('POST', 'config', configToSave);
 
-                // 4. 更新快照
+                // Verify persisted configuration before claiming success. Keep local draft on mismatch.
+                const persisted = SmartWakeupSchema.clean(SmartWakeupSchema.normalizeConfig(schema.value, await callApi('GET', 'config')));
+                for (const [cat, expected] of Object.entries(configToSave)) {
+                    if (!schema.value[cat]?.items) continue;
+                    for (const key of Object.keys(schema.value[cat].items)) {
+                        if (!SmartWakeupSchema.equal(persisted[cat]?.[key], expected[key]))
+                            throw new Error('保存请求已返回，但回读不一致：' + cat + '.' + key + '。请重新打开原生配置检查。');
+                    }
+                }
                 savedConfig.value = JSON.parse(JSON.stringify(config));
 
                 // 5. 根据后端重载状态提示（重载失败必须让用户看见，不能只 console.warn）
@@ -533,7 +524,7 @@ createApp({
                     showMessage(backendMsg || '配置已保存，但热重载失败——请在 AstrBot 原生面板手动重载插件', 'warning');
                 }
             } catch (err) {
-                showMessage(`保存配置失败: ${err.message}`, 'error');
+                showMessage(`保存配置失败: ${err.message}${err.details?.length ? ' · ' + err.details.join('；') : ''}`, 'error', 0);
             } finally {
                 loading.config = false;
             }
@@ -553,9 +544,10 @@ createApp({
 
                     // 数值类型验证
                     if (itemSchema.type === 'int' || itemSchema.type === 'float') {
-                        if (value !== null && value !== undefined && value !== '') {
+                        if (value === '' || value === undefined || (value === null && itemSchema.default !== null)) return `${itemSchema.description}: 请输入数值`;
+                        if (value !== null) {
                             const num = Number(value);
-                            if (isNaN(num)) {
+                            if (!Number.isFinite(num) || (itemSchema.type === 'int' && !Number.isInteger(num))) {
                                 return `${catSchema.description} > ${itemSchema.description}: 值 "${value}" 不是有效数字`;
                             }
                             // v2.4.9（S2-8）：schema min/max 前置校验——范围错误拦截在保存前
@@ -858,7 +850,7 @@ createApp({
         // 复杂类型判断（list/template_list/object 需要全宽显示）
         function isComplexType(item) {
             // list/template_list/object 类型全宽显示
-            if (['list', 'template_list', 'object'].includes(item.type)) {
+            if (['text', 'list', 'template_list', 'object'].includes(item.type)) {
                 return true;
             }
             // string 类型且内容较长时全宽显示（如目标群列表、自定义话题等）
@@ -880,21 +872,7 @@ createApp({
 
         // 重置单个配置项到默认值（schema 中定义的 default）
         function resetItemToDefault(item) {
-            let defaultValue;
-            if (item.default !== undefined && item.default !== null) {
-                defaultValue = JSON.parse(JSON.stringify(item.default));
-            } else {
-                // 无 default 时按类型给兜底值
-                switch (item.type) {
-                    case 'bool': defaultValue = false; break;
-                    case 'int':
-                    case 'float': defaultValue = 0; break;
-                    case 'list':
-                    case 'template_list': defaultValue = []; break;
-                    case 'object': defaultValue = {}; break;
-                    default: defaultValue = '';
-                }
-            }
+            const defaultValue = SmartWakeupSchema.defaults(item);
             config[item.category][item.key] = defaultValue;
             showMessage(`已恢复 "${item.description}" 到默认值`, 'info', 3000);
         }
@@ -930,19 +908,8 @@ createApp({
                 config[item.category][item.key] = [];
             }
             // 基于 schema 模板创建新条目
-            const templateSchema = item.templates?.[item.templateKey];
-            const newEntry = { _uid: Date.now() + Math.random() };  // 唯一 ID 用于 v-for :key
-            if (templateSchema && templateSchema.items) {
-                Object.keys(templateSchema.items).forEach(fieldKey => {
-                    const fieldSchema = templateSchema.items[fieldKey];
-                    if (fieldSchema.default !== null && fieldSchema.default !== undefined) {
-                        newEntry[fieldKey] = JSON.parse(JSON.stringify(fieldSchema.default));
-                    } else {
-                        // 无默认值时按类型给空值（string→空串，number→null 表示未设置）
-                        newEntry[fieldKey] = fieldSchema.type === 'string' ? '' : null;
-                    }
-                });
-            }
+            const newEntry = SmartWakeupSchema.makeTemplate(item, item.templateKey);
+            newEntry._uid = Date.now() + Math.random();
             config[item.category][item.key].push(newEntry);
         }
 
@@ -955,6 +922,7 @@ createApp({
         // 判断字符串配置项是否需要多行输入
         // 规则：hint 含换行、或描述长内容（如 RSS feeds、prompt 模板）时使用 textarea
         function isMultilineString(item) {
+            if (item.type === 'text') return true;
             if (!item.hint) return false;
             return item.hint.includes('\n') ||
                    item.hint.includes('每行') ||
